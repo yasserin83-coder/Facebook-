@@ -3,11 +3,10 @@ import base64
 import hashlib
 import json
 import os
-import re
 import secrets
 import signal
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import aiohttp
 from Crypto.Cipher import AES
@@ -25,28 +24,10 @@ ULG_SIGNUP = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=" + 
 ULG_UPDATE = "https://identitytoolkit.googleapis.com/v1/accounts:update?key=" + AK
 
 URL_DATA = "https://cpm-2-default-rtdb.firebaseio.com"
-URL_GET = "https://cpm-2-default-rtdb.firebaseio.com/.json?auth="
-URL_SET = "https://cpm-2-default-rtdb.firebaseio.com/{}.json?auth="
 
 KEY_B64 = b"cHBhY2FyMTAw"
 C1 = b"9718229747892149"
 C2 = b"11157980"
-
-ALL_CAR_IDS = [
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-    21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-    61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
-    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100,
-    101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
-    121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
-    141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160,
-    161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180,
-    181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200,
-    201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220,
-    221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240,
-    241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260,
-]
 
 FEATURE_MAP = {
     "w16": "w16_engine",
@@ -156,7 +137,23 @@ async def patch_db_json(token: str, fuid: str, payload: Any) -> Tuple[bool, str]
             return (resp.status == 200, txt)
 
 
-async def login_and_pull(email: str, password: str) -> Tuple[str, str, Any]:
+def _format_account_summary(data: Any, fuid: str) -> Dict[str, Any]:
+    d = data if isinstance(data, dict) else {}
+    nick = d.get("name") or d.get("nick") or "-"
+    money = d.get("money") if d.get("money") is not None else "-"
+    acc_id = d.get("localId") or d.get("id") or fuid or "-"
+    coin = d.get("coin")
+    if coin is None:
+        coin = d.get("coins") if d.get("coins") is not None else "-"
+    return {
+        "nick": str(nick),
+        "money": money,
+        "coin": coin,
+        "id": str(acc_id),
+    }
+
+
+async def login_and_pull(email: str, password: str, allow_empty_db: bool = False) -> Tuple[str, str, Dict[str, Any]]:
     lr = await post_json(
         ULG_LOGIN,
         {"email": email.strip(), "password": password, "returnSecureToken": True},
@@ -168,207 +165,36 @@ async def login_and_pull(email: str, password: str) -> Tuple[str, str, Any]:
     fuid = lr["localId"]
     raw_db = await get_db_json(token, fuid)
     if raw_db is None or raw_db == "null":
+        if allow_empty_db:
+            return token, fuid, {}
         raise ValueError("لا توجد بيانات محفوظة لهذا الحساب في قاعدة البيانات")
 
-    data = raw_db
+    data: Any = raw_db
     if isinstance(raw_db, str):
         try:
             data = decode(raw_db, fuid)
         except Exception:
-            data = json.loads(raw_db)
+            try:
+                data = json.loads(raw_db)
+            except Exception:
+                data = {}
 
-    return token, fuid, data
+    return token, fuid, data if isinstance(data, dict) else {}
 
 
-async def push_data(token: str, fuid: str, data: Any) -> Tuple[bool, str]:
+async def push_data(token: str, fuid: str, data: Dict[str, Any]) -> Tuple[bool, str]:
     enc_payload = encode(json.dumps(data, separators=(",", ":")), fuid)
     return await patch_db_json(token, fuid, enc_payload)
 
 
-def _ensure_data_dict(data: Any) -> Dict[str, Any]:
-    return data if isinstance(data, dict) else {}
-
-
-def _extract_cars_container(data: Dict[str, Any]) -> Dict[str, Any]:
-    cars = data.get("cars")
-    if isinstance(cars, dict):
-        return cars
-    if isinstance(cars, list):
-        return {str(i): v for i, v in enumerate(cars) if v is not None}
-    return {}
-
-
-def _set_car_unlocked(cars: Dict[str, Any], cid: int) -> None:
-    key = str(cid)
-    existing = cars.get(key)
-    if isinstance(existing, dict):
-        existing["unlocked"] = True
-        cars[key] = existing
-    else:
-        cars[key] = {"unlocked": True}
-
-
-def _is_car_unlocked(cars: Dict[str, Any], cid: int) -> bool:
-    key = str(cid)
-    existing = cars.get(key)
-    if isinstance(existing, dict):
-        return bool(existing.get("unlocked"))
-    if isinstance(existing, bool):
-        return existing
-    return False
-
-
-async def handle_unlock_ids(email: str, password: str, car_ids: List[int]) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    cars = _extract_cars_container(d)
-
-    results = []
-    unlocked_count = 0
-    skipped_count = 0
-    failed_count = 0
-
-    for cid in car_ids:
-        if _is_car_unlocked(cars, cid):
-            skipped_count += 1
-            results.append({"carId": cid, "status": "skipped", "message": "مفتوحة مسبقاً"})
-            continue
-
-        _set_car_unlocked(cars, cid)
-        d["cars"] = cars
-        ok, err_txt = await push_data(token, fuid, d)
-        if ok:
-            unlocked_count += 1
-            results.append({"carId": cid, "status": "unlocked", "message": "تم الفتح"})
-        else:
-            failed_count += 1
-            results.append({"carId": cid, "status": "failed", "message": err_txt[:80] or "فشل"})
-
-    return {
-        "ok": True,
-        "unlocked": unlocked_count,
-        "skipped": skipped_count,
-        "failed": failed_count,
-        "results": results,
-    }
-
-
-async def handle_unlock_all(email: str, password: str) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    cars = _extract_cars_container(d)
-
-    results = []
-    unlocked_count = 0
-    skipped_count = 0
-    failed_count = 0
-
-    for cid in ALL_CAR_IDS:
-        if _is_car_unlocked(cars, cid):
-            skipped_count += 1
-            results.append({"carId": cid, "status": "skipped", "message": "مفتوحة مسبقاً"})
-            continue
-
-        _set_car_unlocked(cars, cid)
-        d["cars"] = cars
-        ok, err_txt = await push_data(token, fuid, d)
-        if ok:
-            unlocked_count += 1
-            results.append({"carId": cid, "status": "unlocked", "message": "تم الفتح"})
-        else:
-            failed_count += 1
-            results.append({"carId": cid, "status": "failed", "message": err_txt[:80] or "فشل"})
-
-    return {
-        "ok": True,
-        "unlocked": unlocked_count,
-        "skipped": skipped_count,
-        "failed": failed_count,
-        "results": results,
-    }
-
-
-async def handle_set_money(email: str, password: str, amount: int) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    d["money"] = int(amount)
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل حفظ قيمة المال")
-    return {"ok": True, "message": f"تم حفظ المال: {amount}"}
-
-
-async def handle_set_coin(email: str, password: str, amount: int) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    d["coin"] = int(amount)
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل حفظ قيمة الكوينز")
-    return {"ok": True, "message": f"تم حفظ الكوينز: {amount}"}
-
-
-async def handle_unlock_feature(email: str, password: str, feature_key: str) -> Dict[str, Any]:
-    mapped = FEATURE_MAP.get(feature_key)
-    if not mapped:
-        raise ValueError("ميزة غير معروفة")
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    feats = d.get("features")
-    if not isinstance(feats, dict):
-        feats = {}
-    feats[mapped] = True
-    d["features"] = feats
-    d[mapped] = True
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل تفعيل الميزة")
-    return {"ok": True, "message": f"تم تفعيل الميزة: {feature_key}"}
-
-
-async def handle_set_name(email: str, password: str, name: str) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    d["name"] = name
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل تغيير الاسم")
-    return {"ok": True, "message": f"تم تغيير الاسم إلى: {name}"}
-
-
-async def handle_set_id(email: str, password: str, local_id: str) -> Dict[str, Any]:
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    d["localId"] = local_id
-    d["id"] = local_id
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل تغيير المعرّف")
-    return {"ok": True, "message": f"تم تغيير المعرّف إلى: {local_id}"}
-
-
-async def handle_set_level(email: str, password: str, level: int, status: str) -> Dict[str, Any]:
-    if level < 1 or level > 50:
-        raise ValueError("رقم المستوى يجب أن يكون بين 1 و 50")
-    token, fuid, data = await login_and_pull(email, password)
-    d = _ensure_data_dict(data)
-    levels = d.get("levels")
-    if not isinstance(levels, dict):
-        levels = {}
-    is_done = status == "done"
-    levels[str(level)] = {"completed": is_done, "done": is_done}
-    d["levels"] = levels
-    ok, err_txt = await push_data(token, fuid, d)
-    if not ok:
-        raise ValueError(err_txt or "فشل تحديث المستوى")
-    state_label = "إنهاء" if is_done else "تصفير"
-    return {"ok": True, "message": f"تم {state_label} المستوى {level}"}
-
-
 async def handle_login(email: str, password: str) -> Dict[str, Any]:
-    _, fuid, _ = await login_and_pull(email, password)
-    short_id = fuid[:8] if isinstance(fuid, str) and fuid else "OK"
-    return {"ok": True, "message": f"تم تسجيل الدخول ({short_id})"}
+    _, fuid, data = await login_and_pull(email, password, allow_empty_db=True)
+    short_id = str(fuid)[:8] if fuid else "OK"
+    return {
+        "ok": True,
+        "message": f"تم تسجيل الدخول ({short_id})",
+        "account": _format_account_summary(data, fuid),
+    }
 
 
 async def handle_register_account(email: str, password: str) -> Dict[str, Any]:
@@ -384,7 +210,13 @@ async def handle_register_account(email: str, password: str) -> Dict[str, Any]:
     )
     if not isinstance(sr, dict) or "idToken" not in sr:
         raise ValueError(_extract_error_msg(sr, "فشل إنشاء الحساب"))
-    return {"ok": True, "message": "تم إنشاء الحساب بنجاح"}
+
+    fuid = str(sr.get("localId") or "")
+    return {
+        "ok": True,
+        "message": "تم إنشاء الحساب بنجاح",
+        "account": _format_account_summary({}, fuid),
+    }
 
 
 async def handle_change_password(email: str, password: str, new_password: str) -> Dict[str, Any]:
@@ -434,11 +266,105 @@ async def handle_change_email(email: str, password: str, new_email: str) -> Dict
     return {"ok": True, "message": f"تم تغيير البريد إلى {updated_mail}"}
 
 
+async def handle_set_money(email: str, password: str, amount: int) -> Dict[str, Any]:
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    d["money"] = int(amount)
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل حفظ قيمة المال")
+    return {
+        "ok": True,
+        "message": f"تم حفظ المال: {amount}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
+async def handle_set_coin(email: str, password: str, amount: int) -> Dict[str, Any]:
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    d["coin"] = int(amount)
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل حفظ قيمة الكوينز")
+    return {
+        "ok": True,
+        "message": f"تم حفظ الكوينز: {amount}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
+async def handle_unlock_feature(email: str, password: str, feature_key: str) -> Dict[str, Any]:
+    mapped = FEATURE_MAP.get(feature_key)
+    if not mapped:
+        raise ValueError("ميزة غير معروفة")
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    feats = d.get("features")
+    if not isinstance(feats, dict):
+        feats = {}
+    feats[mapped] = True
+    d["features"] = feats
+    d[mapped] = True
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل تفعيل الميزة")
+    return {
+        "ok": True,
+        "message": f"تم تفعيل الميزة: {feature_key}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
+async def handle_set_name(email: str, password: str, name: str) -> Dict[str, Any]:
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    d["name"] = name
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل تغيير الاسم")
+    return {
+        "ok": True,
+        "message": f"تم تغيير الاسم إلى: {name}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
+async def handle_set_id(email: str, password: str, local_id: str) -> Dict[str, Any]:
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    d["localId"] = local_id
+    d["id"] = local_id
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل تغيير المعرّف")
+    return {
+        "ok": True,
+        "message": f"تم تغيير المعرّف إلى: {local_id}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
+async def handle_set_level(email: str, password: str, level: int, status: str) -> Dict[str, Any]:
+    if level < 1 or level > 50:
+        raise ValueError("رقم المستوى يجب أن يكون بين 1 و 50")
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    levels = d.get("levels")
+    if not isinstance(levels, dict):
+        levels = {}
+    is_done = status == "done"
+    levels[str(level)] = {"completed": is_done, "done": is_done}
+    d["levels"] = levels
+    ok, err_txt = await push_data(token, fuid, d)
+    if not ok:
+        raise ValueError(err_txt or "فشل تحديث المستوى")
+    state_label = "إنهاء" if is_done else "تصفير"
+    return {
+        "ok": True,
+        "message": f"تم {state_label} المستوى {level}",
+        "account": _format_account_summary(d, fuid),
+    }
+
+
 class CommandRequest(BaseModel):
     command: str
     email: str
     password: str
-    carIds: Optional[List[int]] = None
     amount: Optional[int] = None
     feature: Optional[str] = None
     name: Optional[str] = None
@@ -494,64 +420,44 @@ async def api_command(req: CommandRequest, request: Request) -> JSONResponse:
         cmd = (req.command or "").strip()
 
         if cmd == "login":
-            res = await handle_login(req.email, req.password)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_login(req.email, req.password))
 
         if cmd == "register_account":
-            res = await handle_register_account(req.email, req.password)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_register_account(req.email, req.password))
 
         if cmd == "change_password":
             new_pw = req.newPassword or str(raw_body.get("newPassword") or raw_body.get("new_password") or "")
-            res = await handle_change_password(req.email, req.password, new_pw)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_change_password(req.email, req.password, new_pw))
 
         if cmd == "change_email":
             new_em = req.newEmail or str(raw_body.get("newEmail") or raw_body.get("new_email") or "")
-            res = await handle_change_email(req.email, req.password, new_em)
-            return JSONResponse(content=res)
-
-        if cmd == "unlock_ids":
-            ids = [int(x) for x in (req.carIds or []) if int(x) > 0]
-            if not ids:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "قائمة Car IDs فارغة"})
-            res = await handle_unlock_ids(req.email, req.password, ids)
-            return JSONResponse(content=res)
-
-        if cmd == "unlock_all":
-            res = await handle_unlock_all(req.email, req.password)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_change_email(req.email, req.password, new_em))
 
         if cmd == "set_money":
             if req.amount is None:
                 return JSONResponse(status_code=400, content={"ok": False, "error": "قيمة المال مطلوبة"})
-            res = await handle_set_money(req.email, req.password, req.amount)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_set_money(req.email, req.password, req.amount))
 
         if cmd == "set_coin":
             if req.amount is None:
                 return JSONResponse(status_code=400, content={"ok": False, "error": "قيمة الكوينز مطلوبة"})
-            res = await handle_set_coin(req.email, req.password, req.amount)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_set_coin(req.email, req.password, req.amount))
 
         if cmd == "unlock_feature":
             feat = (req.feature or "").strip().lower()
-            res = await handle_unlock_feature(req.email, req.password, feat)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_unlock_feature(req.email, req.password, feat))
 
         if cmd == "set_name":
             new_name = (req.name or "").strip()
             if not new_name:
                 return JSONResponse(status_code=400, content={"ok": False, "error": "الاسم مطلوب"})
-            res = await handle_set_name(req.email, req.password, new_name)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_set_name(req.email, req.password, new_name))
 
         if cmd == "set_id":
             new_id = (req.localId or "").strip()
             if not new_id:
                 return JSONResponse(status_code=400, content={"ok": False, "error": "المعرّف مطلوب"})
-            res = await handle_set_id(req.email, req.password, new_id)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_set_id(req.email, req.password, new_id))
 
         if cmd == "set_level":
             if req.level is None:
@@ -559,8 +465,7 @@ async def api_command(req: CommandRequest, request: Request) -> JSONResponse:
             st = (req.status or "done").strip().lower()
             if st not in ("done", "reset"):
                 return JSONResponse(status_code=400, content={"ok": False, "error": "حالة المستوى غير صالحة"})
-            res = await handle_set_level(req.email, req.password, req.level, st)
-            return JSONResponse(content=res)
+            return JSONResponse(content=await handle_set_level(req.email, req.password, req.level, st))
 
         return JSONResponse(status_code=400, content={"ok": False, "error": "أمر غير مدعوم"})
 
@@ -587,4 +492,4 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "15322"))
-    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False)
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False 
