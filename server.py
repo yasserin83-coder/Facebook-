@@ -127,14 +127,20 @@ async def get_db_json(token: str, fuid: str) -> Any:
                 return txt
 
 
-async def patch_db_json(token: str, fuid: str, payload: Any) -> Tuple[bool, str]:
+async def write_db_json(token: str, fuid: str, payload: Any) -> Tuple[bool, str]:
     headers = get_base_headers()
     url = f"{URL_DATA}/{fuid}.json?auth={token}"
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.patch(url, json=payload, headers=headers) as resp:
             txt = await resp.text()
-            return (resp.status == 200, txt)
+            if resp.status == 200:
+                return (True, txt)
+            if resp.status == 404:
+                async with session.put(url, json=payload, headers=headers) as put_resp:
+                    put_txt = await put_resp.text()
+                    return (put_resp.status == 200, put_txt)
+            return (False, txt)
 
 
 def _format_account_summary(data: Any, fuid: str) -> Dict[str, Any]:
@@ -153,7 +159,9 @@ def _format_account_summary(data: Any, fuid: str) -> Dict[str, Any]:
     }
 
 
-async def login_and_pull(email: str, password: str, allow_empty_db: bool = False) -> Tuple[str, str, Dict[str, Any]]:
+async def login_and_pull(
+    email: str, password: str, allow_empty_db: bool = False
+) -> Tuple[str, str, Dict[str, Any]]:
     lr = await post_json(
         ULG_LOGIN,
         {"email": email.strip(), "password": password, "returnSecureToken": True},
@@ -184,7 +192,7 @@ async def login_and_pull(email: str, password: str, allow_empty_db: bool = False
 
 async def push_data(token: str, fuid: str, data: Dict[str, Any]) -> Tuple[bool, str]:
     enc_payload = encode(json.dumps(data, separators=(",", ":")), fuid)
-    return await patch_db_json(token, fuid, enc_payload)
+    return await write_db_json(token, fuid, enc_payload)
 
 
 async def handle_login(email: str, password: str) -> Dict[str, Any]:
@@ -267,7 +275,7 @@ async def handle_change_email(email: str, password: str, new_email: str) -> Dict
 
 
 async def handle_set_money(email: str, password: str, amount: int) -> Dict[str, Any]:
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     d["money"] = int(amount)
     ok, err_txt = await push_data(token, fuid, d)
     if not ok:
@@ -280,7 +288,7 @@ async def handle_set_money(email: str, password: str, amount: int) -> Dict[str, 
 
 
 async def handle_set_coin(email: str, password: str, amount: int) -> Dict[str, Any]:
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     d["coin"] = int(amount)
     ok, err_txt = await push_data(token, fuid, d)
     if not ok:
@@ -296,7 +304,7 @@ async def handle_unlock_feature(email: str, password: str, feature_key: str) -> 
     mapped = FEATURE_MAP.get(feature_key)
     if not mapped:
         raise ValueError("ميزة غير معروفة")
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     feats = d.get("features")
     if not isinstance(feats, dict):
         feats = {}
@@ -314,7 +322,7 @@ async def handle_unlock_feature(email: str, password: str, feature_key: str) -> 
 
 
 async def handle_set_name(email: str, password: str, name: str) -> Dict[str, Any]:
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     d["name"] = name
     ok, err_txt = await push_data(token, fuid, d)
     if not ok:
@@ -327,7 +335,7 @@ async def handle_set_name(email: str, password: str, name: str) -> Dict[str, Any
 
 
 async def handle_set_id(email: str, password: str, local_id: str) -> Dict[str, Any]:
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     d["localId"] = local_id
     d["id"] = local_id
     ok, err_txt = await push_data(token, fuid, d)
@@ -343,7 +351,7 @@ async def handle_set_id(email: str, password: str, local_id: str) -> Dict[str, A
 async def handle_set_level(email: str, password: str, level: int, status: str) -> Dict[str, Any]:
     if level < 1 or level > 50:
         raise ValueError("رقم المستوى يجب أن يكون بين 1 و 50")
-    token, fuid, d = await login_and_pull(email, password, allow_empty_db=False)
+    token, fuid, d = await login_and_pull(email, password, allow_empty_db=True)
     levels = d.get("levels")
     if not isinstance(levels, dict):
         levels = {}
@@ -426,21 +434,29 @@ async def api_command(req: CommandRequest, request: Request) -> JSONResponse:
             return JSONResponse(content=await handle_register_account(req.email, req.password))
 
         if cmd == "change_password":
-            new_pw = req.newPassword or str(raw_body.get("newPassword") or raw_body.get("new_password") or "")
+            new_pw = req.newPassword or str(
+                raw_body.get("newPassword") or raw_body.get("new_password") or ""
+            )
             return JSONResponse(content=await handle_change_password(req.email, req.password, new_pw))
 
         if cmd == "change_email":
-            new_em = req.newEmail or str(raw_body.get("newEmail") or raw_body.get("new_email") or "")
+            new_em = req.newEmail or str(
+                raw_body.get("newEmail") or raw_body.get("new_email") or ""
+            )
             return JSONResponse(content=await handle_change_email(req.email, req.password, new_em))
 
         if cmd == "set_money":
             if req.amount is None:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "قيمة المال مطلوبة"})
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "قيمة المال مطلوبة"}
+                )
             return JSONResponse(content=await handle_set_money(req.email, req.password, req.amount))
 
         if cmd == "set_coin":
             if req.amount is None:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "قيمة الكوينز مطلوبة"})
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "قيمة الكوينز مطلوبة"}
+                )
             return JSONResponse(content=await handle_set_coin(req.email, req.password, req.amount))
 
         if cmd == "unlock_feature":
@@ -450,29 +466,41 @@ async def api_command(req: CommandRequest, request: Request) -> JSONResponse:
         if cmd == "set_name":
             new_name = (req.name or "").strip()
             if not new_name:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "الاسم مطلوب"})
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "الاسم مطلوب"}
+                )
             return JSONResponse(content=await handle_set_name(req.email, req.password, new_name))
 
         if cmd == "set_id":
             new_id = (req.localId or "").strip()
             if not new_id:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "المعرّف مطلوب"})
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "المعرّف مطلوب"}
+                )
             return JSONResponse(content=await handle_set_id(req.email, req.password, new_id))
 
         if cmd == "set_level":
             if req.level is None:
-                return JSONResponse(status_code=400, content={"ok": False, "error": "رقم المستوى مطلوب"})
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "رقم المستوى مطلوب"}
+                )
             st = (req.status or "done").strip().lower()
             if st not in ("done", "reset"):
-                return JSONResponse(status_code=400, content={"ok": False, "error": "حالة المستوى غير صالحة"})
-            return JSONResponse(content=await handle_set_level(req.email, req.password, req.level, st))
+                return JSONResponse(
+                    status_code=400, content={"ok": False, "error": "حالة المستوى غير صالحة"}
+                )
+            return JSONResponse(
+                content=await handle_set_level(req.email, req.password, req.level, st)
+            )
 
         return JSONResponse(status_code=400, content={"ok": False, "error": "أمر غير مدعوم"})
 
     except ValueError as ve:
         return JSONResponse(status_code=400, content={"ok": False, "error": str(ve)})
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"ok": False, "error": str(exc) or "خطأ داخلي"})
+        return JSONResponse(
+            status_code=500, content={"ok": False, "error": str(exc) or "خطأ داخلي"}
+        )
 
 
 @app.post("/api/shutdown")
@@ -492,4 +520,4 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "15322"))
-    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False 
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False)
